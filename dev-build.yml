@@ -1,0 +1,88 @@
+# Taruh file ini di: .github/workflows/dev-build.yml (di fork-mu)
+#
+# Setiap push ke main (atau klik "Run workflow" di tab Actions) menghasilkan:
+#   - honeydew-windows-exe : zip berisi honeydew-native.exe (versi dengan suara dan tanpa suara)
+#   - honeydew-android-apk : APK debug (ARM 64-bit dan 32-bit) dengan suara
+# Unduh dari halaman run di tab Actions, bagian "Artifacts".
+
+name: Dev build (exe + apk)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dev-windows-x86_64
+      # signalsmith-stretch (time stretching Lemon Sampler) memakai bindgen yang butuh libclang.
+      - name: libclang
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path "$llvm\libclang.dll")) { choco install llvm -y --no-progress }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc --bins
+      - name: Package
+        shell: bash
+        run: bash tools/package-desktop.sh "honeydew-dev-windows-x86_64" target/x86_64-pc-windows-msvc/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honeydew-windows-exe
+          path: |
+            honeydew-dev-windows-x86_64.zip
+            honeydew-dev-windows-x86_64-no-sounds.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Kunci debug dibuat otomatis oleh tools/android-dist.sh bila belum ada. Cache ini menjaganya
+      # tetap sama antar build supaya APK baru bisa menimpa APK lama tanpa uninstall.
+      - name: Kunci debug (dipertahankan antar build)
+        uses: actions/cache@v4
+        with:
+          path: android/debug.keystore
+          key: android-debug-keystore-v1
+      - uses: dtolnay/rust-toolchain@1.91.0
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dev-android-arm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android build tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.0.13004108'
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build APK debug
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
+          tools/android-dist.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honeydew-android-apk
+          path: target/honeydew-android-*-arm-debug.apk
+          if-no-files-found: error
+          retention-days: 14
